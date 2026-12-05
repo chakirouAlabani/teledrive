@@ -79,6 +79,8 @@ export default defineConfig(async () => ({
         "next-themes",
         "telegram",
         "buffer",
+        "vite-plugin-node-polyfills/shims/buffer",
+        "vite-plugin-node-polyfills/shims/process",
         "fflate",
         "dompurify",
         "highlight.js",
