@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { logger } from "@/lib/logger";
-import { HardDrive, RefreshCw, Info, Loader2, Files, Folder, Trash2, ShieldCheck, RotateCcw, Radio, MessageSquare, ArrowLeftRight } from "lucide-react";
+import { HardDrive, RefreshCw, Info, Loader2, Files, Folder, Trash2, ShieldCheck, RotateCcw, Radio, MessageSquare, ArrowLeftRight, FileInput } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 import { useFileStore } from "@/stores/fileStore";
 import { useUIStore, type SyncIntervalMs } from "@/stores/uiStore";
@@ -24,6 +24,9 @@ import { useAuthStore } from "@/stores/authStore";
 import { Button } from "@/components/ui/button";
 import { getErrorMessage } from "@/lib/utils";
 import { toast } from "sonner";
+
+const storageActionClassName = "rounded-full text-xs font-medium gap-2 h-9 px-4 border border-slate-300 dark:border-white/[0.08] hover:bg-[#F0F4F9] dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer";
+const channelActionClassName = "rounded-xl text-xs h-8.5 px-3.5 cursor-pointer shrink-0";
 
 function formatBytes(bytes: number): string {
   if (!bytes || !isFinite(bytes) || bytes <= 0) return "0 Bytes";
@@ -52,6 +55,7 @@ export default function StorageSection() {
   const syncIntervalMs = useUIStore((state) => state.syncIntervalMs);
   const setSyncIntervalMs = useUIStore((state) => state.setSyncIntervalMs);
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [isScanningChannel, setIsScanningChannel] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [showChannelSwitcher, setShowChannelSwitcher] = useState(false);
@@ -119,6 +123,20 @@ export default function StorageSection() {
     setActiveChannelId(channelId);
     openRecovery(channelId);
   }, [openRecovery, phoneNumber, t]);
+
+  const handleScanChannel = async () => {
+    if (!activeChannelId || isScanningChannel) return;
+    setIsScanningChannel(true);
+    logger.info("[channel import] scan started");
+    try {
+      const { scanExistingChannelFiles } = await import("@/lib/storage/channelImport");
+      await scanExistingChannelFiles({ channelId: activeChannelId });
+    } catch (error: unknown) {
+      logger.warn("[channel import] scan failed", getErrorMessage(error));
+    } finally {
+      setIsScanningChannel(false);
+    }
+  };
 
   const handleSyncNow = useCallback(async () => {
     setIsSyncingNow(true);
@@ -313,7 +331,7 @@ export default function StorageSection() {
             size="sm"
             disabled={isRefreshing}
             onClick={handleRecalculate}
-            className="rounded-full text-xs font-medium gap-2 h-9 px-4 border border-slate-300 dark:border-white/[0.08] hover:bg-[#F0F4F9] dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer"
+            className={storageActionClassName}
           >
             {isRefreshing ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0B57D0] dark:text-[#8ab4f8]" />
@@ -330,6 +348,21 @@ export default function StorageSection() {
           >
             <RotateCcw className="h-3.5 w-3.5" />
             {t("storage.recovery.button")}
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className={storageActionClassName}
+            disabled={!import.meta.env.DEV || !activeChannelId || switchingChannel || isScanningChannel}
+            onClick={handleScanChannel}
+          >
+            {isScanningChannel ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <FileInput className="h-3.5 w-3.5" />
+            )}
+            {t("storage.channel.importExistingFiles", "Import existing files")}
           </Button>
         </div>
 
@@ -478,7 +511,7 @@ export default function StorageSection() {
                 size="sm"
                 disabled={switchingChannel || !customChannelInput.trim()}
                 onClick={() => void handleSwitchChannel(customChannelInput)}
-                className="rounded-xl text-xs h-8.5 px-3.5 cursor-pointer shrink-0"
+                className={channelActionClassName}
               >
                 {switchingChannel ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -10,6 +10,7 @@
 import { Api } from "telegram";
 import { logger } from "@/lib/logger";
 import { getClient } from "../telegram/client";
+import { walkChannelHistory } from "../telegram/channelHistory";
 import {
   reconstructMissingFolders,
   resolveChannelInputPeer,
@@ -193,61 +194,41 @@ async function scanChannelFileMessages(
   shouldSkip: (file: TeleFile) => boolean
 ): Promise<{ files: RecoverableFile[]; scanned: number; cancelled: boolean }> {
   const files: RecoverableFile[] = [];
-  let offsetId = 0;
   let scanned = 0;
-  let cancelled = false;
   const started = Date.now();
-
-  while (
-    scanned < MAX_CHANNEL_FILE_MESSAGES &&
-    Date.now() - started < MAX_CHANNEL_FILE_MS
-  ) {
-    if (signal?.aborted) {
-      cancelled = true;
-      break;
+  const pages = walkChannelHistory<any>(async (offsetId) => {
+    if (scanned >= MAX_CHANNEL_FILE_MESSAGES || Date.now() - started >= MAX_CHANNEL_FILE_MS) {
+      return [];
     }
-
-    let page: any[] = [];
     try {
-      page = await withTimeout(
+      return await withTimeout(
         client.getMessages(peer, {
           filter: new Api.InputMessagesFilterDocument(),
           limit: PAGE_SIZE,
           ...(offsetId > 0 ? { offsetId } : {}),
         }),
         10_000,
-        "recovery.channelFiles"
+        "recovery.channelFiles",
       );
     } catch {
-      break;
+      return [];
     }
-    if (!Array.isArray(page) || page.length === 0) break;
+  }, signal, true);
 
-    let oldest = offsetId;
+  for await (const page of pages) {
     for (const msg of page) {
       const id = Number(msg?.id);
       if (!Number.isFinite(id) || id <= 0) continue;
-      oldest = oldest === 0 ? id : Math.min(oldest, id);
       scanned++;
       const file = uploadedFileFromMessage(msg, channelId);
-      if (!file || shouldSkip(file)) continue;
-      files.push({
-        file,
-        epochAt: -1,
-        epochMsgIds: [id],
-      });
+      if (file && !shouldSkip(file)) {
+        files.push({ file, epochAt: -1, epochMsgIds: [id] });
+      }
     }
-
-    if (oldest === offsetId) break;
-    offsetId = oldest;
     if (page.length < PAGE_SIZE) break;
   }
 
-  return {
-    files,
-    scanned,
-    cancelled: cancelled || signal?.aborted === true,
-  };
+  return { files, scanned, cancelled: signal?.aborted === true };
 }
 
 /**

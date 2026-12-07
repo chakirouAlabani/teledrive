@@ -275,6 +275,7 @@
       "ownerBadge": "Owner",
       "adminBadge": "Admin",
       "switchedToast": "Switched storage channel and synced files.",
+      "importExistingFiles": "Import existing files",
       "switchFailed": "Could not switch storage channel."
     }
   },
