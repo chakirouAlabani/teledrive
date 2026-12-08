@@ -1,4 +1,4 @@
-# Import existing Telegram channel files — Part 1
+# Import existing Telegram channel files
 
 ## Problem
 
