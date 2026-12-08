@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
 import { logger } from "@/lib/logger";
-import { HardDrive, RefreshCw, Info, Loader2, Files, Folder, Trash2, ShieldCheck, RotateCcw, Radio, MessageSquare, ArrowLeftRight, FileInput } from "lucide-react";
+import { HardDrive, RefreshCw, Info, Loader2, Files, Folder, Trash2, ShieldCheck, RotateCcw, Radio, MessageSquare, ArrowLeftRight } from "lucide-react";
 import { Trans, useTranslation } from "react-i18next";
 import { useFileStore } from "@/stores/fileStore";
 import { useUIStore, type SyncIntervalMs } from "@/stores/uiStore";
@@ -22,11 +22,22 @@ import { useEncryptionStore } from "@/lib/secure/e2ee";
 import { useRecoveryStore } from "@/stores/recoveryStore";
 import { useAuthStore } from "@/stores/authStore";
 import { Button } from "@/components/ui/button";
+import { ImportExistingFilesDialog } from "./ImportExistingFilesDialog";
+import type { ChannelImportSaveUpdate, ChannelImportSelection } from "@/lib/storage/channelImport";
 import { getErrorMessage } from "@/lib/utils";
 import { toast } from "sonner";
 
 const storageActionClassName = "rounded-full text-xs font-medium gap-2 h-9 px-4 border border-slate-300 dark:border-white/[0.08] hover:bg-[#F0F4F9] dark:hover:bg-white/[0.06] text-slate-700 dark:text-slate-200 cursor-pointer";
 const channelActionClassName = "rounded-xl text-xs h-8.5 px-3.5 cursor-pointer shrink-0";
+
+async function queueStorageImport(
+  selection: ChannelImportSelection,
+  signal: AbortSignal,
+  onSaveUpdate: (update: ChannelImportSaveUpdate) => void,
+) {
+  const { queueChannelImport } = await import("@/lib/storage/channelImport");
+  return queueChannelImport(selection, signal, onSaveUpdate);
+}
 
 function formatBytes(bytes: number): string {
   if (!bytes || !isFinite(bytes) || bytes <= 0) return "0 Bytes";
@@ -55,7 +66,6 @@ export default function StorageSection() {
   const syncIntervalMs = useUIStore((state) => state.syncIntervalMs);
   const setSyncIntervalMs = useUIStore((state) => state.setSyncIntervalMs);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [isScanningChannel, setIsScanningChannel] = useState(false);
   const [isSyncingNow, setIsSyncingNow] = useState(false);
   const [activeChannelId, setActiveChannelId] = useState<string | null>(null);
   const [showChannelSwitcher, setShowChannelSwitcher] = useState(false);
@@ -123,20 +133,6 @@ export default function StorageSection() {
     setActiveChannelId(channelId);
     openRecovery(channelId);
   }, [openRecovery, phoneNumber, t]);
-
-  const handleScanChannel = async () => {
-    if (!activeChannelId || isScanningChannel) return;
-    setIsScanningChannel(true);
-    logger.info("[channel import] scan started");
-    try {
-      const { scanExistingChannelFiles } = await import("@/lib/storage/channelImport");
-      await scanExistingChannelFiles({ channelId: activeChannelId });
-    } catch (error: unknown) {
-      logger.warn("[channel import] scan failed", getErrorMessage(error));
-    } finally {
-      setIsScanningChannel(false);
-    }
-  };
 
   const handleSyncNow = useCallback(async () => {
     setIsSyncingNow(true);
@@ -349,22 +345,22 @@ export default function StorageSection() {
             <RotateCcw className="h-3.5 w-3.5" />
             {t("storage.recovery.button")}
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            className={storageActionClassName}
-            disabled={!import.meta.env.DEV || !activeChannelId || switchingChannel || isScanningChannel}
-            onClick={handleScanChannel}
-          >
-            {isScanningChannel ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-            ) : (
-              <FileInput className="h-3.5 w-3.5" />
-            )}
-            {t("storage.channel.importExistingFiles", "Import existing files")}
-          </Button>
+          <ImportExistingFilesDialog
+            key={JSON.stringify([phoneNumber, activeChannelId, switchingChannel])}
+            channelId={activeChannelId}
+            disabled={!activeChannelId || switchingChannel}
+            buttonClassName={storageActionClassName}
+            onConfirmImport={queueStorageImport}
+          />
         </div>
+
+        {(!activeChannelId || switchingChannel) && (
+          <p className="text-xs text-muted-foreground" role="status">
+            {switchingChannel
+              ? t("storage.channel.importScan.switchInProgress", "Wait for the storage channel switch to finish.")
+              : t("storage.channel.importScan.channelRequired", "Connect a storage channel to import existing files.")}
+          </p>
+        )}
 
         {(indexQueueState === "saving" ||
           (indexQueueState === "retrying" && indexQueueRetryInSec > 0)) && (

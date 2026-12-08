@@ -78,6 +78,8 @@ export function dedupeByMessageId(files: TeleFile[]): TeleFile[] {
  */
 const RETRY_DEDUPE_WINDOW_MS = 15 * 60 * 1000;
 
+export const CHANNEL_IMPORT_FILE_ID_PREFIX = "telegram_import_";
+
 function preferNewerFile(a: TeleFile, b: TeleFile): TeleFile {
   // Last-write-wins; tie-break by larger messageId (newer Telegram msg).
   return b.uploadedAt > a.uploadedAt
@@ -101,6 +103,10 @@ function preferNewerFile(a: TeleFile, b: TeleFile): TeleFile {
  * silently deleting a real file.
  */
 function isSameLogicalUpload(a: TeleFile, b: TeleFile): boolean {
+  // An import points to a distinct Telegram post, independent of upload retries.
+  if (a.id.startsWith(CHANNEL_IMPORT_FILE_ID_PREFIX) || b.id.startsWith(CHANNEL_IMPORT_FILE_ID_PREFIX)) {
+    return false;
+  }
   if (a.hash && b.hash) return a.hash === b.hash;
   const aRecovered = a.id.startsWith("recovered_");
   const bRecovered = b.id.startsWith("recovered_");

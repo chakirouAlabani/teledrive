@@ -26,6 +26,7 @@
  */
 
 import { Api } from "telegram";
+import { logger } from "@/lib/logger";
 import { getClient } from "../telegram/client";
 import { canonicalChannelId } from "../telegram/peerId";
 import { withTimeout, discoverIndex } from "./metadataStore";
@@ -159,6 +160,11 @@ function sleep(ms: number): Promise<void> {
  */
 const MAX_TRANSIENT_RETRIES = 5;
 
+export interface IndexWriteResult {
+  status: "committed" | "failed";
+  files: readonly TeleFile[];
+}
+
 interface QueueEntry {
   state: TeleFile[];
   /** Resolve handler for the caller of `enqueue`. */
@@ -191,6 +197,7 @@ interface KnownIndex {
 
 class ChannelQueue {
   private pending: QueueEntry | null = null;
+  private readonly writeListeners = new Set<(result: IndexWriteResult) => void>();
   private retryingEntry: QueueEntry | null = null;
   /**
    * Latest state that exhausted transient retries. It stays here (and is
@@ -199,6 +206,7 @@ class ChannelQueue {
    */
   private stuckEntry: QueueEntry | null = null;
   private inflight: Promise<void> | null = null;
+  private writing = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private retryCountdownTimer: ReturnType<typeof setInterval> | null = null;
   private stuckTimer: ReturnType<typeof setTimeout> | null = null;
@@ -308,8 +316,38 @@ class ChannelQueue {
     this.commitOverride = impl;
   }
 
-  private commit(state: TeleFile[]): Promise<void> {
-    return this.commitOverride ? this.commitOverride(state) : this.commitOnce(state);
+  /** Listen for actual write results, independently of coalesced enqueue promises. */
+  subscribeToWrites(listener: (result: IndexWriteResult) => void): () => void {
+    this.writeListeners.add(listener);
+    return () => { this.writeListeners.delete(listener); };
+  }
+
+  private notifyWriteResult(status: IndexWriteResult["status"], files: readonly TeleFile[]): void {
+    for (const listener of this.writeListeners) {
+      try {
+        listener({ status, files });
+      } catch (error) {
+        logger.warn("[indexQueue] write listener failed:", error);
+      }
+    }
+  }
+
+  private async commit(state: TeleFile[]): Promise<readonly TeleFile[]> {
+    this.writing = true;
+    this.updateStoreState();
+    try {
+      if (this.commitOverride) {
+        await this.commitOverride(state);
+        return state;
+      }
+
+      // Compact optimistic snapshots at the writer, including startup replay.
+      const files = compactBackupCatalog(state);
+      await this.commitOnce(files);
+      return files;
+    } finally {
+      this.writing = false;
+    }
   }
 
   enqueue(state: TeleFile[], options: EnqueueOptions = {}): Promise<void> {
@@ -402,19 +440,22 @@ class ChannelQueue {
     }
 
     try {
-      await withTimeout(this.commit(entry.state), 15_000, "indexQueue.flush");
+      this.lastError = null;
+      const files = await withTimeout(this.commit(entry.state), 15_000, "indexQueue.flush");
       entry.resolve();
       this.successCount++;
       this.retryAttempt = 0;
       this.lastError = null;
       this.clearMarkerIfSettled(entry);
       this.updateStoreState();
+      this.notifyWriteResult("committed", files);
       return { status: "committed" };
     } catch (err) {
       this.lastError = err;
       this.stuckEntry = entry;
       entry.reject(err);
       this.updateStoreState();
+      this.notifyWriteResult("failed", entry.state);
       return { status: "failed", error: err };
     }
   }
@@ -468,7 +509,7 @@ class ChannelQueue {
             : this.lastError?.message ?? String(this.lastError)
         );
       }
-    } else if (this.pending) {
+    } else if (this.pending || this.writing) {
       store.setIndexQueueState("saving");
       store.setIndexQueueError(null);
       store.setIndexQueueRetryInSec(0);
@@ -498,20 +539,21 @@ class ChannelQueue {
           this.pending = null;
           this.retryingEntry = null;
           this.lastError = null;
-          this.updateStoreState();
 
           try {
-            await this.commit(entry.state);
+            const files = await this.commit(entry.state);
             entry.resolve();
             this.successCount++;
             this.retryAttempt = 0;
             this.clearMarkerIfSettled(entry);
+            this.notifyWriteResult("committed", files);
           } catch (err: any) {
             this.lastError = err;
             if (isHardError(err)) {
               // Reject only this caller; a newer pending snapshot (if any)
               // still gets its turn.
               entry.reject(err);
+              this.notifyWriteResult("failed", entry.state);
               this.retryAttempt = 0;
               this.updateStoreState();
               continue;
@@ -584,6 +626,7 @@ class ChannelQueue {
         this.stuckEntry = this.retryingEntry;
         this.retryingEntry = null;
         this.stuckEntry.reject(wrapped);
+        this.notifyWriteResult("failed", this.stuckEntry.state);
       }
       this.retryAttempt = 0;
       this.lastError = wrapped;
@@ -677,9 +720,6 @@ class ChannelQueue {
    * the same RPC instead of deleting/resending the whole index.
    */
   private async commitOnce(state: TeleFile[]): Promise<void> {
-    // Startup replay can contain an old optimistic snapshot. Compact at
-    // the writer, so both replay and ordinary saves respect the same rule.
-    state = compactBackupCatalog(state);
     try {
       await this.commitAttempt(state);
     } catch (err: any) {

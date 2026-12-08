@@ -13,8 +13,10 @@ export class IndexNotReadyError extends Error {
   }
 }
 
-export function isIndexReady(): boolean {
-  return useFileStore.getState().indexLoadState === "ready";
+type IndexReadinessSnapshot = Pick<ReturnType<typeof useFileStore.getState>, "indexLoadState">;
+
+export function isIndexReady(state: IndexReadinessSnapshot = useFileStore.getState()): boolean {
+  return state.indexLoadState === "ready";
 }
 
 export function assertIndexReady(): void {

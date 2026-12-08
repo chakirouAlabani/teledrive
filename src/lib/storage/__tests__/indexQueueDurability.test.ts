@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { useFileStore } from "../../../stores/fileStore";
 import {
   enqueueSave,
+  getIndexQueue,
   retryQueue,
   resetQueuesForTests,
   setCommitImplForTests,
@@ -59,8 +60,11 @@ describe("IndexQueue integrity", () => {
   it("resolves a superseded retrying entry and commits the newer pending state", async () => {
     vi.useFakeTimers();
     const calls: TeleFile[][] = [];
+    const writes = vi.fn();
+    getIndexQueue(CHANNEL).subscribeToWrites(writes);
     let failOnce = true;
     setCommitImplForTests(CHANNEL, async (state) => {
+      expect(useFileStore.getState().indexQueueState).toBe("saving");
       calls.push(state);
       if (failOnce) {
         failOnce = false;
@@ -74,16 +78,21 @@ describe("IndexQueue integrity", () => {
     expect(calls).toHaveLength(1);
 
     const b = enqueueSave(CHANNEL, [B]);
+    await expect(a).resolves.toBeUndefined();
+    expect(writes).not.toHaveBeenCalled();
     // The retry timer fires and commits B; A was superseded when B arrived.
     await vi.advanceTimersByTimeAsync(2_000);
 
     await expect(a).resolves.toBeUndefined();
     await expect(b).resolves.toBeUndefined();
     expect(committedStates(calls)).toEqual([["a"], ["b"]]);
+    expect(writes).toHaveBeenCalledExactlyOnceWith({ status: "committed", files: [B] });
   });
 
   it("rejects only the failing caller on a hard error and still commits a newer pending state", async () => {
     const calls: TeleFile[][] = [];
+    const writes = vi.fn();
+    getIndexQueue(CHANNEL).subscribeToWrites(writes);
     let rejectFirst!: (err: any) => void;
     let markStarted!: () => void;
     const started = new Promise<void>((r) => (markStarted = r));
@@ -109,6 +118,10 @@ describe("IndexQueue integrity", () => {
     await expect(aOutcome).resolves.toMatchObject({ message: "CHANNEL_PRIVATE" });
     await expect(b).resolves.toBeUndefined();
     expect(committedStates(calls)).toEqual([["a"], ["b"]]);
+    expect(writes.mock.calls.map(([result]) => result)).toEqual([
+      { status: "failed", files: [A] },
+      { status: "committed", files: [B] },
+    ]);
   });
 
   it("keeps the newest state in stuckEntry after retry exhaustion and commits it on manual retry", async () => {
